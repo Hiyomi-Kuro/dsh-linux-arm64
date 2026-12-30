@@ -1,0 +1,165 @@
+name: DSH Linux ARM64 DEB
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: dsh-linux-arm64-deb-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DSH_TELEMETRY_DISABLED: '1'
+
+jobs:
+  build:
+    name: Build and verify dsh_*_arm64.deb
+    runs-on: ${{ vars.DSH_ARM64_RUNNER || 'ubuntu-22.04-arm' }}
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5.0.0
+        with:
+          version: 11.28.5
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Cache Electron and runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/desktop/.desktop-build/downloads
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: ${{ runner.os }}-${{ runner.arch }}-dsh-downloads-${{ hashFiles('pnpm-lock.yaml', 'scripts/primary-runtime/lock.json', 'apps/desktop/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-dsh-downloads-
+
+      - name: Install build dependencies (Ubuntu 22.04 ARM64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils musl-tools python3 dpkg-dev \
+            xvfb libgtk-3-0 libnss3 libasound2 libgbm1 libxtst6 xdg-utils
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run port self-checks
+        run: port/tests/test-port-scripts.sh
+
+      - name: Build ARM64 native/system binaries and tests
+        run: |
+          set -o pipefail
+          {
+            pnpm --dir native/system run build:ts
+            pnpm --dir native/system run build:native
+            (cd native/system && node scripts/verify-launcher-binary.mjs packages/linux-arm64)
+            pnpm --dir native/system run build:test-oracle
+            pnpm --dir native/system run test
+          } 2>&1 | tee -a build.log
+
+      - name: Build desktop ARM64 payload, DEB, and static verification
+        run: |
+          set -o pipefail
+          port/scripts/build-deb.sh 2>&1 | tee -a build.log
+
+      - name: Install, launch-smoke, reinstall, and uninstall DEB
+        run: |
+          set -o pipefail
+          sudo bash port/tests/ci-install-uninstall.sh dist 2>&1 | tee -a build.log
+
+      - name: Show package metadata and checksums
+        if: always()
+        run: |
+          set -o pipefail
+          {
+            echo "== artifact files =="
+            ls -lh dist 2>/dev/null || true
+            echo "== dpkg-deb -I =="
+            for deb in dist/dsh_*_arm64.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -I "$deb"
+              echo "== dpkg-deb -c (first 80 entries) =="
+              dpkg-deb -c "$deb" | head -80
+            done
+            echo "== SHA-256 =="
+            cat dist/SHA256SUMS 2>/dev/null || true
+          } 2>&1 | tee -a build.log
+
+      - name: Upload ARM64 DEB artifacts
+        if: success()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: dsh-linux-arm64-deb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/dsh_*.deb
+            dist/SHA256SUMS
+            dist/*.sha256
+            dist/verify-report.json
+            dist/verify-deb.txt
+            dist/deb-metadata.txt
+            build.log
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: dsh-linux-arm64-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build.log
+            apps/desktop/.desktop-build/packaging-runs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release for version tag
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ vars.DSH_ARM64_RUNNER || 'ubuntu-22.04-arm' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v8.0.1
+        with:
+          pattern: dsh-linux-arm64-deb-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          find release-assets -maxdepth 1 -type f -printf '%f\n' | sort
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256 --clobber
+          else
+            gh release create "$TAG" --verify-tag \
+              --title "DSH Linux ARM64 $TAG" \
+              --notes "Unofficial Linux ARM64 build of DeepSeek Harness. See README.md, README_zh-CN.md and UPSTREAM.md in the repository for source, installation, and license information." \
+              release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256
+          fi

@@ -1,0 +1,66 @@
+name: Check DSH upstream updates
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check upstream deepseek-harness
+        id: check
+        run: |
+          set -o pipefail
+          port/scripts/check-upstream.sh --github-output | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update tracking issue
+        if: steps.check.outputs.upstream_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LOCKED_COMMIT: ${{ steps.check.outputs.locked_commit }}
+          LOCKED_TAG: ${{ steps.check.outputs.locked_tag }}
+          MASTER_COMMIT: ${{ steps.check.outputs.master_commit }}
+          LATEST_TAG: ${{ steps.check.outputs.latest_tag }}
+          LATEST_TAG_COMMIT: ${{ steps.check.outputs.latest_tag_commit }}
+        run: |
+          set -euo pipefail
+          title="Upstream DSH update available: ${LATEST_TAG:-$MASTER_COMMIT}"
+          body="$(cat <<EOF
+          Upstream deepseek-harness has new changes.
+
+          - Locked commit: \`${LOCKED_COMMIT}\` (${LOCKED_TAG})
+          - Upstream master: \`${MASTER_COMMIT}\`
+          - Latest dsh-v* tag: \`${LATEST_TAG:-<none>}\` (\`${LATEST_TAG_COMMIT}\`)
+          - Compare: https://github.com/deepseek-ai/deepseek-harness/compare/${LOCKED_COMMIT}...${MASTER_COMMIT}
+
+          This workflow only reports updates; it never merges or publishes packages.
+          To port an update manually, run and review:
+
+          \`\`\`sh
+          port/scripts/sync-upstream.py ${LATEST_TAG}
+          port/scripts/verify-deb.sh dist/dsh_*_arm64.deb
+          \`\`\`
+
+          Update \`port/patches/\` and the manifest if upstream conflicts, then verify the ARM64 build with the DSH Linux ARM64 DEB workflow before any release.
+          EOF
+          )"
+          existing="$(gh issue list --state open --search "${title} in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

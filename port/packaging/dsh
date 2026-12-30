@@ -1,0 +1,10 @@
+#!/bin/sh
+# Launcher installed as /usr/bin/dsh by the unofficial Linux ARM64 package.
+# With no arguments it starts the desktop application. With arguments it
+# delegates to the bundled DSH CLI (for example: dsh web, dsh plugin ...).
+set -eu
+APP_DIR="${DSH_APP_DIR:-/opt/deepseek-harness}"
+if [ "$#" -eq 0 ]; then
+  exec "$APP_DIR/deepseek-harness"
+fi
+exec "$APP_DIR/resources/runtime/cli/bin/dsh" "$@"

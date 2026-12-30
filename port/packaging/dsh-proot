@@ -1,0 +1,39 @@
+#!/bin/sh
+# PRoot-compatible desktop launcher for Termux + proot-distro + Ubuntu 22.04 ARM64.
+#
+# Security note: Chromium's sandbox cannot use user namespaces or a setuid
+# helper reliably inside unprivileged PRoot, so this launcher passes
+# --no-sandbox. That disables the Chromium sandbox for this process only.
+# The normal launchers (/usr/bin/dsh and the desktop entry) keep the sandbox
+# enabled. Use this wrapper only inside PRoot.
+set -eu
+APP_DIR="${DSH_APP_DIR:-/opt/deepseek-harness}"
+
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  echo "dsh-proot: no graphical display found; start Termux:X11 or a VNC X server first" >&2
+  exit 1
+fi
+
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  XDG_RUNTIME_DIR="${TMPDIR:-/tmp}/dsh-xdg-runtime-$(id -u)"
+  export XDG_RUNTIME_DIR
+fi
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+set -- --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox "$@"
+if [ "${DSH_PROOT_ALLOW_GPU:-0}" != "1" ]; then
+  set -- --disable-gpu "$@"
+fi
+if [ -n "${DISPLAY:-}" ] && [ -z "${DSH_PROOT_OZONE:-}" ]; then
+  set -- --ozone-platform=x11 "$@"
+fi
+
+# DSH_PROOT_EXTRA_ARGS is intentionally word-split so advanced users can pass
+# additional Chromium switches, e.g. DSH_PROOT_EXTRA_ARGS="--in-process-gpu".
+if [ -n "${DSH_PROOT_EXTRA_ARGS:-}" ]; then
+  # shellcheck disable=SC2086
+  set -- "$@" $DSH_PROOT_EXTRA_ARGS
+fi
+
+exec "$APP_DIR/deepseek-harness" "$@"

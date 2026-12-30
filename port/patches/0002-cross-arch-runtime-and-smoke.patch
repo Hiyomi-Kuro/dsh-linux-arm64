@@ -1,0 +1,78 @@
+diff --git a/apps/desktop/scripts/prepare-dsh.ts b/apps/desktop/scripts/prepare-dsh.ts
+index ab38e47..77d2401 100644
+--- a/apps/desktop/scripts/prepare-dsh.ts
++++ b/apps/desktop/scripts/prepare-dsh.ts
+@@ -2,7 +2,7 @@
+ 
+ import { resolveMacOSSignatureCacheDirectory } from './macos-signature-cache-directory.mjs'
+ import { packagingStep } from './packaging-step.mjs'
+-import { spawn } from 'node:child_process'
++import { spawn, spawnSync } from 'node:child_process'
+ import { createRequire } from 'node:module'
+ import { createHash } from 'node:crypto'
+ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+@@ -52,8 +52,10 @@ const PNPM_BUILD_STATE = BUILD_PATHS.dshPnpm
+ const PACKAGE_SET_ROOT = BUILD_PATHS.packageSet
+ const TARGET = desktopTargetPlatform(resolveDesktopBuildTarget())
+ const NODE = preparedElectronExecutable(BUILD_PATHS.electron, TARGET.platform)
+-// A Windows host may not run the target CPU, so pnpm runs under the workspace Electron of the same release.
+-const BUILD_NODE = TARGET.platform === 'win32' ? createRequire(import.meta.url)('electron') as string : NODE
++// A cross-target host may not run the target CPU, so pnpm runs under the workspace Electron of the same release.
++const BUILD_NODE = TARGET.platform === process.platform && TARGET.arch === process.arch
++  ? NODE
++  : createRequire(import.meta.url)('electron') as string
+ const PNPM = join(RUNTIME_ROOT, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
+ 
+ function manifestVersion(path: string, subject: string): string {
+@@ -170,6 +172,16 @@ async function main(): Promise<void> {
+         }, join(DSH_OUTPUT_ROOT, 'node_modules', 'sharp'), BUILD_PATHS.downloads)
+       }
+     })
++    if (TARGET.platform === 'linux' && TARGET.arch === 'arm64') {
++      await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:sharp-arm64', async () => {
++        const script = resolve(APP_ROOT, '..', '..', 'port', 'scripts', 'patch-sharp-arm64.sh')
++        const result = spawnSync(script, [DSH_OUTPUT_ROOT], { stdio: 'inherit', env: process.env })
++        if (result.error) throw result.error
++        if (result.status !== 0) {
++          throw new Error(`desktop runtime: linux-arm64 sharp patch failed (${String(result.status ?? result.signal)})`)
++        }
++      })
++    }
+     writeFileSync(join(DSH_OUTPUT_ROOT, 'package.json'), `${JSON.stringify({
+       name: '@deepseek-ai/dsh-desktop-runtime', private: true, version: release.version, type: 'module',
+       dependencies: Object.fromEntries(packageSet.packages.map(entry => [entry.name, entry.version])),
+diff --git a/apps/desktop/scripts/prepare-runtime.ts b/apps/desktop/scripts/prepare-runtime.ts
+index cd3df0e..1067d81 100644
+--- a/apps/desktop/scripts/prepare-runtime.ts
++++ b/apps/desktop/scripts/prepare-runtime.ts
+@@ -39,8 +39,11 @@ async function prepareElectron({ platform, arch }: DesktopTarget): Promise<strin
+       })
+   }
+   const executable = preparedElectronExecutable(BUILD_PATHS.electron, platform)
+-  // A Windows host may not run the target CPU. The workspace Electron is the same release and embeds the same Node.
+-  const probe = platform === 'win32' ? require('electron') as string : executable
++  // A Windows host may not run the target CPU, and x64 Linux host cross-builds may not run ARM64.
++  // The workspace Electron is the same release and embeds the same Node.
++  const probe = platform === 'win32' || (platform === 'linux' && arch !== process.arch)
++    ? require('electron') as string
++    : executable
+   return execFileSync(probe, ['-p', 'process.versions.node'], {
+     encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+   }).trim()
+diff --git a/apps/desktop/scripts/smoke-prepared-runtime.ts b/apps/desktop/scripts/smoke-prepared-runtime.ts
+index 576bddd..b099588 100644
+--- a/apps/desktop/scripts/smoke-prepared-runtime.ts
++++ b/apps/desktop/scripts/smoke-prepared-runtime.ts
+@@ -28,8 +28,10 @@ export async function smokePreparedRuntime(
+   try {
+     const archive = runtimeArchivePath(root)
+     if (archive !== undefined) await verifyRuntimeArchive(archive, descriptor)
+-    if (process.platform === 'win32' && descriptor.platform === 'win32' && descriptor.arch !== process.arch) {
+-      console.log('desktop runtime: Windows execution deferred to the ' + descriptor.arch + ' host')
++    const deferredCrossArch = descriptor.platform === process.platform && descriptor.arch !== process.arch
++      && (process.platform === 'win32' || process.platform === 'linux')
++    if (deferredCrossArch) {
++      console.log(`desktop runtime: ${descriptor.arch} execution deferred to the ${descriptor.arch} host`)
+       return
+     }
+     const { stdout } = await promisify(execFile)(node, [

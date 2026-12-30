@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=DSH
+Name[zh_CN]=DSH
+GenericName=AI Agent Harness
+GenericName[zh_CN]=AI Agent 运行平台
+Comment=Unofficial Linux ARM64 build of DeepSeek Harness
+Comment[zh_CN]=DeepSeek Harness 非官方 Linux ARM64 构建
+Exec=/opt/deepseek-harness/deepseek-harness %U
+TryExec=/opt/deepseek-harness/deepseek-harness
+Icon=deepseek-harness
+Terminal=false
+Categories=Development;Utility;
+Keywords=dsh;deepseek;harness;agent;ai;
+MimeType=x-scheme-handler/dsh;
+StartupNotify=true
+StartupWMClass=deepseek-harness

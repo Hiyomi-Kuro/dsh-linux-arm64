@@ -1,0 +1,299 @@
+diff --git a/.gitignore b/.gitignore
+index dcab981..76d4cdc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -54,6 +54,14 @@ native/system/test/bin/
+ # Generated company-signed CUA release record.
+ /packages/computer-use/cua-macos/cua-helper.json
+ 
++# dsh-linux-arm64 maintenance / build workspace
++/.tmp/
++/.tools/
++/.build-logs/
++/dist/
++/port/.cache/
++/port/sync-report-*/
++
+ # Node heap snapshots and fatal-error reports that the source launchers write to the repository root.
+ /Heap.*.heapsnapshot
+ /report.*.json
+diff --git a/apps/desktop/package.json b/apps/desktop/package.json
+index 0ba0ffb..6fda343 100644
+--- a/apps/desktop/package.json
++++ b/apps/desktop/package.json
+@@ -41,6 +41,8 @@
+     "package:mac:x64:dir": "tsx scripts/package-target.ts mac-x64 --dir",
+     "package:linux:x64:local": "tsx scripts/package-target.ts linux-x64 --unsigned",
+     "package:linux:x64": "tsx scripts/package-target.ts linux-x64",
++    "package:linux:arm64:local": "tsx scripts/package-target.ts linux-arm64 --unsigned",
++    "package:linux:arm64": "tsx scripts/package-target.ts linux-arm64",
+     "package:win:x64": "tsx scripts/package-target.ts win-x64",
+     "package:win:x64:unsigned": "tsx scripts/package-target.ts win-x64 --unsigned",
+     "package:win:x64:dir": "tsx scripts/package-target.ts win-x64 --dir",
+diff --git a/apps/desktop/scripts/desktop-build-paths.d.mts b/apps/desktop/scripts/desktop-build-paths.d.mts
+index 1239dab..7efd3eb 100644
+--- a/apps/desktop/scripts/desktop-build-paths.d.mts
++++ b/apps/desktop/scripts/desktop-build-paths.d.mts
+@@ -1,8 +1,11 @@
+ import type { DesktopAutoUpdateTarget } from '@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs'
+ 
+-/** Targets supported by the local packaging pipeline. */
++/** Targets supported by the upstream auto-update/publishing pipeline. */
+ export type DesktopBuildTarget = DesktopAutoUpdateTarget | 'linux-x64'
+ 
++/** Targets supported by the local packaging pipeline, including unofficial Linux ARM64. */
++export type DesktopPackagingTarget = DesktopBuildTarget | 'linux-arm64'
++
+ /** Mutable target directories plus shared download and package caches. */
+ export interface DesktopTargetBuildPaths {
+   readonly root: string
+@@ -40,15 +43,15 @@ export function resolveDesktopBuildTarget(
+  * @param environment - Packaging environment with an optional absolute cache directory.
+  * @returns Target paths plus shared download and package caches.
+  */
+-export function desktopTargetBuildPaths(target: DesktopBuildTarget, environment?: NodeJS.ProcessEnv): DesktopTargetBuildPaths
++export function desktopTargetBuildPaths(target: DesktopPackagingTarget, environment?: NodeJS.ProcessEnv): DesktopTargetBuildPaths
+ 
+ /**
+  * Return the platform and architecture of the payload one release target prepares.
+  * @param target - Supported Desktop target name.
+  * @returns Platform and architecture of the prepared payload.
+  */
+-export function desktopTargetPlatform<T extends DesktopBuildTarget>(target: T): {
+-  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' | 'win-arm64' ? 'win32' : 'darwin'
++export function desktopTargetPlatform<T extends DesktopPackagingTarget>(target: T): {
++  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' | 'win-arm64' ? 'win32' : 'darwin'
+   readonly arch: T extends `${string}-${infer Arch}` ? Arch : never
+ }
+ 
+@@ -66,7 +69,7 @@ export function preparedElectronExecutable(directory: string, platform: 'darwin'
+  * @param target Desktop build target.
+  * @returns Paths used to smoke the assembled application.
+  */
+-export function unpackedDesktopPaths(artifacts: string, target: DesktopBuildTarget): { executable: string, resources: string }
++export function unpackedDesktopPaths(artifacts: string, target: DesktopPackagingTarget): { executable: string, resources: string }
+ 
+ /**
+  * Resolve the paths owned by the target selected in a packaging environment.
+diff --git a/apps/desktop/scripts/desktop-build-paths.mjs b/apps/desktop/scripts/desktop-build-paths.mjs
+index e5651e1..6c63676 100644
+--- a/apps/desktop/scripts/desktop-build-paths.mjs
++++ b/apps/desktop/scripts/desktop-build-paths.mjs
+@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path'
+ const APP_ROOT = resolve(import.meta.dirname, '..')
+ const BUILD_ROOT = join(APP_ROOT, '.desktop-build')
+ const TARGETS = /** @type {const} */ ({
++  'linux-arm64': { platform: 'linux', arch: 'arm64' },
+   'linux-x64': { platform: 'linux', arch: 'x64' },
+   'mac-arm64': { platform: 'darwin', arch: 'arm64' },
+   'mac-x64': { platform: 'darwin', arch: 'x64' },
+@@ -17,7 +18,7 @@ const TARGETS = /** @type {const} */ ({
+  * @param {NodeJS.ProcessEnv} env - Packaging environment.
+  * @param {NodeJS.Platform} hostPlatform - Build-host platform used when no target override exists.
+  * @param {string} hostArch - Build-host architecture used when no target override exists.
+- * @returns {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64'} Supported Desktop target name.
++ * @returns {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64' | 'linux-arm64'} Supported Desktop target name.
+  */
+ export function resolveDesktopBuildTarget(
+   env = process.env,
+@@ -29,7 +30,7 @@ export function resolveDesktopBuildTarget(
+   const os = platform === 'darwin' ? 'mac' : platform === 'win32' || platform === 'win' ? 'win' : platform
+   const target = `${os}-${arch}`
+   assertSupportedTarget(target)
+-  return /** @type {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64'} */ (target)
++  return /** @type {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64' | 'linux-arm64'} */ (target)
+ }
+ 
+ function assertSupportedTarget(target) {
+@@ -40,7 +41,7 @@ function assertSupportedTarget(target) {
+ 
+ /**
+  * Return the mutable preparation and artifact directories owned by one release target.
+- * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64'} target - Supported Desktop target name.
++ * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64' | 'linux-arm64'} target - Supported Desktop target name.
+  * @param {NodeJS.ProcessEnv} environment - Packaging environment with an optional absolute cache directory.
+  * @returns {{ root: string, artifacts: string, unsignedArtifacts: string, unnotarizedArtifacts: string, runtime: string, packageSet: string, dsh: string, dshPnpm: string, electron: string, packedDsh: string, packedVendor: string, packedLandlock: string, downloads: string, pnpmStore: string }} Target paths plus shared download and package caches.
+  */
+@@ -72,7 +73,7 @@ export function desktopTargetBuildPaths(target, environment = process.env) {
+ 
+ /**
+  * Return the platform and architecture of the payload one release target prepares.
+- * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64'} target - Supported Desktop target name.
++ * @param {'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64' | 'linux-arm64'} target - Supported Desktop target name.
+  * @returns {{ platform: 'darwin' | 'win32' | 'linux', arch: 'arm64' | 'x64' }} Platform and architecture of the prepared payload.
+  */
+ export function desktopTargetPlatform(target) {
+@@ -97,14 +98,14 @@ export function preparedElectronExecutable(directory, platform) {
+ /**
+  * Locate the executable and resources installed by electron-builder's directory target.
+  * @param {string} artifacts Target artifact output directory.
+- * @param {import('./desktop-build-paths.mjs').DesktopBuildTarget} target Desktop build target.
++ * @param {import('./desktop-build-paths.mjs').DesktopPackagingTarget} target Desktop build target.
+  * @returns {{ executable: string, resources: string }} Paths used to smoke the assembled application.
+  */
+ export function unpackedDesktopPaths(artifacts, target) {
+   assertSupportedTarget(target)
+   const directories = {
+     'win-x64': 'win-unpacked', 'win-arm64': 'win-arm64-unpacked', 'linux-x64': 'linux-unpacked',
+-    'mac-x64': 'mac', 'mac-arm64': 'mac-arm64',
++    'linux-arm64': 'linux-arm64-unpacked', 'mac-x64': 'mac', 'mac-arm64': 'mac-arm64',
+   }
+   const directory = join(artifacts, directories[target])
+   if (!target.startsWith('mac-')) {
+diff --git a/apps/desktop/scripts/package-target.ts b/apps/desktop/scripts/package-target.ts
+index ca8893a..b2622f8 100644
+--- a/apps/desktop/scripts/package-target.ts
++++ b/apps/desktop/scripts/package-target.ts
+@@ -8,7 +8,7 @@ import {
+   desktopBuildRecordFilename,
+   resolveDesktopAutoUpdateConfig,
+ } from '@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs'
+-import { desktopArtifactOutput, desktopTargetBuildPaths, type DesktopBuildTarget } from './desktop-build-paths.mjs'
++import { desktopArtifactOutput, desktopTargetBuildPaths, type DesktopBuildTarget, type DesktopPackagingTarget } from './desktop-build-paths.mjs'
+ import { packageMacOSArtifacts, type DesktopPrepackagedArtifact } from './package-macos.ts'
+ import { loadDesktopPackageEnvironment, localUnsignedPackageEnvironment, validateDesktopPackageEnvironment } from './desktop-package-environment.mjs'
+ import { createPackagingRun, recordPackagingEvent } from './packaging-run.mjs'
+@@ -53,14 +53,15 @@ export type DesktopPackageTargetName = DesktopBuildTarget
+ 
+ /** One supported release target and its electron-builder selectors. */
+ export interface DesktopPackageTarget {
+-  readonly name: DesktopBuildTarget
++  readonly name: DesktopPackagingTarget
+   readonly platform: 'darwin' | 'win32' | 'linux'
+   readonly arch: 'arm64' | 'x64'
+   readonly builderPlatform: '--mac' | '--win' | '--linux'
+   readonly builderArch: '--arm64' | '--x64'
+ }
+ 
+-const TARGETS: Record<DesktopBuildTarget, DesktopPackageTarget> = {
++const TARGETS: Record<DesktopPackagingTarget, DesktopPackageTarget> = {
++  'linux-arm64': { name: 'linux-arm64', platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64' },
+   'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },
+   'mac-arm64': {
+     name: 'mac-arm64',
+@@ -131,7 +132,7 @@ export function withoutDesktopUploadCredentials(environment: NodeJS.ProcessEnv):
+     .filter(([name]) => !DESKTOP_UPLOAD_CREDENTIAL_ENV_NAMES.has(name)))
+ }
+ 
+-function isTargetName(value: string): value is DesktopBuildTarget {
++function isTargetName(value: string): value is DesktopPackagingTarget {
+   return Object.hasOwn(TARGETS, value)
+ }
+ 
+@@ -148,6 +149,9 @@ function writeReleaseRecord(
+   environment: NodeJS.ProcessEnv,
+   artifactsRoot: string,
+ ): void {
++  if (target.name === 'linux-arm64') {
++    throw new Error('desktop package: linux-arm64 has no upstream auto-update feed; build it with --unsigned')
++  }
+   const desktopVersion = packageVersion(join(APP_ROOT, 'package.json'), 'desktop package')
+   const dshVersion = packageVersion(join(REPOSITORY_ROOT, 'package.json'), 'dsh package')
+   if (desktopVersion !== dshVersion) {
+@@ -187,9 +191,15 @@ export function resolveDesktopPackageTarget(
+     throw new Error(`desktop package: unsupported target ${JSON.stringify(name)}; expected ${Object.keys(TARGETS).join(', ')}`)
+   }
+   const target = TARGETS[name]
+-  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {
++  if (target.platform === 'linux' && hostPlatform !== 'linux') {
++    throw new Error(`desktop package: ${name} requires a Linux build host`)
++  }
++  if (name === 'linux-x64' && hostArch !== 'x64') {
+     throw new Error('desktop package: linux-x64 requires a Linux x64 build host')
+   }
++  if (name === 'linux-arm64' && hostArch !== 'x64' && hostArch !== 'arm64') {
++    throw new Error('desktop package: linux-arm64 requires a Linux arm64 or x64 build host')
++  }
+   if (target.platform === 'win32' && hostPlatform !== 'win32') {
+     throw new Error(`desktop package: ${name} requires a Windows build host`)
+   }
+@@ -216,7 +226,7 @@ interface DesktopPackageInvocation {
+   readonly requestedBuildVersion: string | undefined
+ }
+ 
+-function hostTargetName(platform: NodeJS.Platform, arch: string): DesktopBuildTarget {
++function hostTargetName(platform: NodeJS.Platform, arch: string): DesktopPackagingTarget {
+   const name = `${platform === 'darwin' ? 'mac' : platform === 'win32' ? 'win' : platform}-${arch}`
+   if (!isTargetName(name)) throw new Error(`desktop package: unsupported build host ${platform}-${arch}`)
+   return name
+@@ -258,8 +268,12 @@ export function parseDesktopPackageInvocation(
+   if (values['build-version'] !== undefined && (requestedBuildVersion === undefined || requestedBuildVersion === '')) {
+     throw new Error('desktop package: --build-version requires a value')
+   }
++  const target = resolveDesktopPackageTarget(name, hostPlatform, hostArch)
++  if (target.name === 'linux-arm64' && !values.unsigned) {
++    throw new Error('desktop package: linux-arm64 is an unofficial target with no auto-update feed; pass --unsigned')
++  }
+   return {
+-    target: resolveDesktopPackageTarget(name, hostPlatform, hostArch),
++    target,
+     directory: values.dir,
+     prepareOnly: values['prepare-only'],
+     unsigned: values.unsigned,
+@@ -340,7 +354,7 @@ async function resolveRequestedBuildVersion(
+   const requested = invocation.requestedBuildVersion
+   if (requested === undefined) return productVersion
+   if (requested !== AUTOMATIC_BUILD_VERSION) return validateDesktopBuildVersion(requested, productVersion)
+-  if (invocation.target.name === 'linux-x64') throw new Error('desktop package: Linux local builds require an explicit build version for version overrides')
++  if (invocation.target.name === 'linux-x64' || invocation.target.name === 'linux-arm64') throw new Error(`desktop package: ${invocation.target.name} local builds require an explicit build version for version overrides`)
+   const paths = desktopTargetBuildPaths(invocation.target.name, environment)
+   return suggestDesktopBuildVersion({
+     productVersion, target: invocation.target.name,
+@@ -442,6 +456,7 @@ export async function packageTarget(
+   const packArguments = packConcurrency === undefined ? [] : ['--concurrency', String(packConcurrency)]
+   const buildPaths = desktopTargetBuildPaths(target.name, environment)
+   if (!invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {
++    if (target.name === 'linux-arm64') throw new Error('desktop package: linux-arm64 is an unofficial target with no auto-update feed; pass --unsigned')
+     const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))
+     rmSync(releaseRecordPath, { force: true })
+     rmSync(`${releaseRecordPath}.tmp`, { force: true })
+diff --git a/apps/desktop/tests/desktop-build-paths.spec.ts b/apps/desktop/tests/desktop-build-paths.spec.ts
+index 94402da..42a1aa9 100644
+--- a/apps/desktop/tests/desktop-build-paths.spec.ts
++++ b/apps/desktop/tests/desktop-build-paths.spec.ts
+@@ -94,6 +94,11 @@ describe('desktop build paths', () => {
+     expect(unpackedDesktopPaths(paths.unsignedArtifacts, 'linux-x64')).toEqual({
+       executable: join(unpacked, 'deepseek-harness'), resources: join(unpacked, 'resources'),
+     })
++    const arm64 = desktopTargetBuildPaths('linux-arm64')
++    const unpackedArm64 = join(arm64.unsignedArtifacts, 'linux-arm64-unpacked')
++    expect(unpackedDesktopPaths(arm64.unsignedArtifacts, 'linux-arm64')).toEqual({
++      executable: join(unpackedArm64, 'deepseek-harness'), resources: join(unpackedArm64, 'resources'),
++    })
+   })
+ 
+   it('maps every target to the platform and architecture of the payload it prepares', () => {
+@@ -101,7 +106,9 @@ describe('desktop build paths', () => {
+     expect(desktopTargetPlatform('mac-x64')).toEqual({ platform: 'darwin', arch: 'x64' })
+     expect(desktopTargetPlatform('win-x64')).toEqual({ platform: 'win32', arch: 'x64' })
+     expect(desktopTargetPlatform('win-arm64')).toEqual({ platform: 'win32', arch: 'arm64' })
+-    expect(() => desktopTargetPlatform('linux-arm64' as 'mac-x64')).toThrow(/unsupported target/u)
++    expect(desktopTargetPlatform('linux-x64')).toEqual({ platform: 'linux', arch: 'x64' })
++    expect(desktopTargetPlatform('linux-arm64')).toEqual({ platform: 'linux', arch: 'arm64' })
++    expect(() => desktopTargetPlatform('linux-riscv64' as 'mac-x64')).toThrow(/unsupported target/u)
+   })
+ 
+   it('resolves environment overrides and rejects unsupported targets', () => {
+@@ -111,7 +118,8 @@ describe('desktop build paths', () => {
+     }, 'darwin', 'arm64')).toBe('mac-x64')
+     expect(resolveDesktopBuildTarget({}, 'win32', 'x64')).toBe('win-x64')
+     expect(resolveDesktopBuildTarget({}, 'linux', 'x64')).toBe('linux-x64')
++    expect(resolveDesktopBuildTarget({}, 'linux', 'arm64')).toBe('linux-arm64')
+     expect(desktopTargetPlatform('linux-x64')).toEqual({ platform: 'linux', arch: 'x64' })
+-    expect(() => desktopTargetBuildPaths('linux-arm64' as 'mac-x64')).toThrow(/unsupported target/u)
++    expect(() => desktopTargetBuildPaths('linux-riscv64' as 'mac-x64')).toThrow(/unsupported target/u)
+   })
+ })
+diff --git a/package.json b/package.json
+index 4097fac..3791149 100644
+--- a/package.json
++++ b/package.json
+@@ -44,6 +44,8 @@
+     "package:desktop:mac:x64:dir": "pnpm --filter @deepseek-ai/dsh-desktop run package:mac:x64:dir",
+     "package:desktop:linux:x64:local": "pnpm --filter @deepseek-ai/dsh-desktop run package:linux:x64:local",
+     "package:desktop:linux:x64": "pnpm --filter @deepseek-ai/dsh-desktop run package:linux:x64",
++    "package:desktop:linux:arm64:local": "pnpm --filter @deepseek-ai/dsh-desktop run package:linux:arm64:local",
++    "package:desktop:linux:arm64": "pnpm --filter @deepseek-ai/dsh-desktop run package:linux:arm64",
+     "package:desktop:win:x64": "pnpm --filter @deepseek-ai/dsh-desktop run package:win:x64",
+     "package:desktop:win:x64:unsigned": "pnpm --filter @deepseek-ai/dsh-desktop run package:win:x64:unsigned",
+     "package:desktop:win:x64:dir": "pnpm --filter @deepseek-ai/dsh-desktop run package:win:x64:dir",
