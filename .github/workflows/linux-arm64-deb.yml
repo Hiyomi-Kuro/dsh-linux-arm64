@@ -43,7 +43,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Cache Electron and runtime downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             apps/desktop/.desktop-build/downloads
