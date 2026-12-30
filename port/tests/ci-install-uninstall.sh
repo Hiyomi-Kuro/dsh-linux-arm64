@@ -77,7 +77,8 @@ dpkg -s dsh >/dev/null
 
 # Uninstall must remove the application and commands but preserve user data.
 apt-get remove -y dsh
-if dpkg -s dsh >/dev/null 2>&1; then
+PKG_STATUS="$(dpkg-query -W -f='${Status}' dsh 2>/dev/null || true)"
+if [[ "$PKG_STATUS" == "install ok installed" ]]; then
   echo "ci-install-uninstall: package still installed after remove" >&2
   exit 1
 fi
