@@ -21,6 +21,7 @@ if [[ -z "$DEB" ]]; then
   echo "ci-install-uninstall: no dsh_*_arm64.deb in $DIST" >&2
   exit 1
 fi
+DEB="$(realpath "$DEB")"
 echo "ci-install-uninstall: installing $DEB"
 export DEBIAN_FRONTEND=noninteractive
 apt-get install -y "$DEB"
@@ -43,7 +44,7 @@ if [[ $CLI_RC -ne 0 ]]; then
   echo "$CLI_OUT" >&2
   exit 1
 fi
-echo "$CLI_OUT" | head -20
+printf '%s\n' "$CLI_OUT" | sed -n '1,20p'
 
 # GUI startup smoke under Xvfb. This checks that the window process starts and
 # stays alive without fatal errors; full visual/interactive QA still requires a

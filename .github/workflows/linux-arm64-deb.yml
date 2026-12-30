@@ -99,7 +99,7 @@ jobs:
               [ -f "$deb" ] || continue
               dpkg-deb -I "$deb"
               echo "== dpkg-deb -c (first 80 entries) =="
-              dpkg-deb -c "$deb" | head -80
+              dpkg-deb -c "$deb" | sed -n '1,80p'
             done
             echo "== SHA-256 =="
             cat dist/SHA256SUMS 2>/dev/null || true
@@ -159,6 +159,7 @@ jobs:
             gh release upload "$TAG" release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256 --clobber
           else
             gh release create "$TAG" --verify-tag \
+              --prerelease \
               --title "DSH Linux ARM64 $TAG" \
               --notes "Unofficial Linux ARM64 build of DeepSeek Harness. See README.md, README_zh-CN.md and UPSTREAM.md in the repository for source, installation, and license information." \
               release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256
