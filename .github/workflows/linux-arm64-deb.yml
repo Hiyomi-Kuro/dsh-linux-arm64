@@ -154,13 +154,21 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          find release-assets -maxdepth 1 -type f -printf '%f\n' | sort
+          mapfile -t DEB_FILES < <(find release-assets -type f -name 'dsh_*_arm64.deb' -print | sort)
+          mapfile -t CHECKSUM_FILES < <(find release-assets -type f -name '*.deb.sha256' -print | sort)
+          SUMS_FILE="$(find release-assets -type f -name SHA256SUMS -print -quit)"
+          find release-assets -type f -printf '%P\n' | sort
+          if [ "${#DEB_FILES[@]}" -eq 0 ] || [ -z "$SUMS_FILE" ]; then
+            echo "release-assets: missing ARM64 DEB or SHA256SUMS" >&2
+            exit 1
+          fi
+          ASSETS=("${DEB_FILES[@]}" "$SUMS_FILE" "${CHECKSUM_FILES[@]}")
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256 --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" --verify-tag \
               --prerelease \
               --title "DSH Linux ARM64 $TAG" \
               --notes "Unofficial Linux ARM64 build of DeepSeek Harness. See README.md, README_zh-CN.md and UPSTREAM.md in the repository for source, installation, and license information." \
-              release-assets/dsh_*.deb release-assets/SHA256SUMS release-assets/*.deb.sha256
+              "${ASSETS[@]}"
           fi
